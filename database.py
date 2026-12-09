@@ -141,4 +141,4 @@ async def get_stats():
             await db.execute("SELECT COUNT(*) FROM favorites")
         ).fetchone()
 
-        return users[0], history[0]
+        return users[0], history[0], favorites[0]
