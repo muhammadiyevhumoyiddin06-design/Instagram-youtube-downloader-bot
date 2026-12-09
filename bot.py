@@ -1,161 +1,302 @@
 
 import os
-import glob
+import re
 import logging
 import tempfile
+import threading
+from pathlib import Path
+from urllib.parse import urlparse
+
 import telebot
 import yt_dlp
 
-TOKEN = os.getenv("BOT_TOKEN")
-if not TOKEN:
-    raise ValueError("BOT_TOKEN topilmadi!")
+# =========================
+# BOT SOZLAMALARI
+# =========================
 
-logging.basicConfig(level=logging.INFO)
-bot = telebot.TeleBot(TOKEN)
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+BOT_USERNAME = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
 
-user_modes = {}
+ADMIN_IDS = {
+    int(x) for x in os.getenv("ADMIN_IDS", "").split(",")
+    if x.strip().isdigit()
+}
 
-keyboard = telebot.types.ReplyKeyboardMarkup(
-    resize_keyboard=True,
-    row_width=2
+MAX_FILE_SIZE = 49 * 1024 * 1024
+MAX_CONCURRENT_DOWNLOADS = 2
+
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN sozlanmagan!")
+
+bot = telebot.TeleBot(BOT_TOKEN, threaded=True)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
 )
-keyboard.add(
-    "🎬 Video yuklash",
-    "🎵 Qo'shiq yuklash",
-    "📸 Instagram",
-    "▶️ YouTube",
-    "ℹ️ Yordam",
-    "✨ Bot haqida"
-)
+logger = logging.getLogger("DownloaderBot")
 
-@bot.message_handler(commands=['start'])
+download_slots = threading.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+stats_lock = threading.Lock()
+
+stats = {
+    "users": set(),
+    "downloads": 0,
+    "errors": 0
+}
+
+# =========================
+# YORDAMCHI FUNKSIYALAR
+# =========================
+
+def bot_link():
+    if BOT_USERNAME:
+        return f"https://t.me/{BOT_USERNAME}"
+    return "Botimiz: Telegram orqali"
+
+def valid_url(url):
+    try:
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "").lower()
+
+        allowed = (
+            host == "youtube.com"
+            or host.endswith(".youtube.com")
+            or host == "youtu.be"
+            or host == "instagram.com"
+            or host.endswith(".instagram.com")
+        )
+
+        return parsed.scheme == "https" and allowed
+    except Exception:
+        return False
+
+def clean_title(title):
+    title = re.sub(r"[\r\n]+", " ", title or "Video")
+    return title[:150]
+
+def add_user(user_id):
+    with stats_lock:
+        stats["users"].add(user_id)
+
+def add_download():
+    with stats_lock:
+        stats["downloads"] += 1
+
+def add_error():
+    with stats_lock:
+        stats["errors"] += 1
+
+def download_video(url, folder):
+    options = {
+        "format": "best[ext=mp4]/best",
+        "outtmpl": str(Path(folder) / "%(id)s.%(ext)s"),
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "retries": 3,
+        "fragment_retries": 3,
+        "max_filesize": MAX_FILE_SIZE,
+        "restrictfilenames": True,
+        "ignoreerrors": False,
+    }
+
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if not info:
+            raise RuntimeError("Video ma'lumotini olish imkoni bo'lmadi.")
+
+        file_path = Path(ydl.prepare_filename(info))
+
+        if not file_path.exists():
+            candidates = list(Path(folder).glob("*"))
+            candidates = [p for p in candidates if p.is_file()]
+            if not candidates:
+                raise RuntimeError("Yuklangan fayl topilmadi.")
+            file_path = candidates[0]
+
+        return file_path, clean_title(info.get("title"))
+
+# =========================
+# START VA HELP
+# =========================
+
+@bot.message_handler(commands=["start"])
 def start(message):
-    bot.send_message(
-        message.chat.id,
-        "🔥 ZO'R MEDIA BOTGA XUSH KELIBSIZ!\n\n"
-        "📥 Video va audio yuklash uchun menyudan tanlang.\n\n"
-        "⚡ Tezkor va qulay yuklash!",
-        reply_markup=keyboard
+    add_user(message.from_user.id)
+
+    text = (
+        "👋 Assalomu alaykum!\n\n"
+        "🎬 Instagram va YouTube videolarini "
+        "yuklab beruvchi botga xush kelibsiz!\n\n"
+        "📥 Video havolasini yuboring.\n\n"
+        "Qo'llab-quvvatlanadi:\n"
+        "• Instagram Reels\n"
+        "• Instagram post va videolari\n"
+        "• YouTube videolari\n"
+        "• YouTube Shorts\n\n"
+        "ℹ️ /help — yordam"
     )
 
-@bot.message_handler(func=lambda m: m.text in [
-    "🎬 Video yuklash",
-    "🎵 Qo'shiq yuklash",
-    "📸 Instagram",
-    "▶️ YouTube"
-])
-def choose_mode(message):
-    text = message.text
+    bot.send_message(message.chat.id, text)
 
-    if text == "🎵 Qo'shiq yuklash":
-        user_modes[message.chat.id] = "audio"
-        bot.send_message(
-            message.chat.id,
-            "🎵 Qo'shiq havolasini yuboring."
-        )
-    else:
-        user_modes[message.chat.id] = "video"
-        bot.send_message(
-            message.chat.id,
-            "🔗 Video havolasini yuboring."
-        )
-
-@bot.message_handler(func=lambda m: m.text == "ℹ️ Yordam")
-def help_message(message):
+@bot.message_handler(commands=["help"])
+def help_command(message):
     bot.send_message(
         message.chat.id,
         "📌 FOYDALANISH:\n\n"
-        "1. Video yoki qo'shiqni tanlang.\n"
-        "2. Havolani yuboring.\n"
-        "3. Yuklanishini kuting.\n"
-        "4. Tayyor faylni oling!\n\n"
-        "⚠️ Faqat ochiq va foydalanishga ruxsat etilgan havolalar."
+        "1. Instagram yoki YouTube havolasini nusxalang.\n"
+        "2. Shu botga yuboring.\n"
+        "3. Bot videoni yuklab beradi.\n\n"
+        "⚠️ Faqat ochiq va foydalanish huquqiga ega "
+        "bo'lgan videolarni yuklang.\n\n"
+        "🔗 " + bot_link()
     )
 
-@bot.message_handler(func=lambda m: m.text == "✨ Bot haqida")
-def about(message):
+# =========================
+# ADMIN STATISTIKA
+# =========================
+
+@bot.message_handler(commands=["stats"])
+def admin_stats(message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+
+    with stats_lock:
+        users = len(stats["users"])
+        downloads = stats["downloads"]
+        errors = stats["errors"]
+
     bot.send_message(
         message.chat.id,
-        "🔥 ZO'R MEDIA BOT\n\n"
-        "🎬 Video yuklash\n"
-        "🎵 Audio yuklash\n"
-        "📸 Instagram\n"
-        "▶️ YouTube\n\n"
-        "Siz uchun qulay media yordamchi!"
+        "📊 BOT STATISTIKASI\n\n"
+        f"👥 Foydalanuvchilar: {users}\n"
+        f"📥 Yuklangan videolar: {downloads}\n"
+        f"❌ Xatolar: {errors}"
     )
 
-@bot.message_handler(func=lambda m: m.text and m.text.startswith("http"))
-def download(message):
-    chat_id = message.chat.id
+# =========================
+# VIDEO YUKLASH
+# =========================
+
+@bot.message_handler(content_types=["text"])
+def handle_url(message):
+    add_user(message.from_user.id)
+
     url = message.text.strip()
-    mode = user_modes.get(chat_id, "video")
+
+    if url.startswith("/"):
+        return
+
+    if not valid_url(url):
+        bot.reply_to(
+            message,
+            "❌ Havola noto'g'ri!\n\n"
+            "Instagram yoki YouTube havolasini yuboring."
+        )
+        return
 
     status = bot.send_message(
-        chat_id, "⏳ Yuklanmoqda... Iltimos kuting."
+        message.chat.id,
+        "⏳ Video yuklanmoqda...\n"
+        "Iltimos, biroz kuting."
     )
 
-    try:
-        with tempfile.TemporaryDirectory() as folder:
-            options = {
-                "outtmpl": os.path.join(folder, "%(id)s.%(ext)s"),
-                "noplaylist": True,
-                "quiet": True,
-                "retries": 3,
-                "socket_timeout": 30,
-            }
-
-            if mode == "audio":
-                options.update({
-                    "format": "bestaudio/best",
-                    "postprocessors": [{
-                        "key": "FFmpegExtractAudio",
-                        "preferredcodec": "mp3",
-                        "preferredquality": "192",
-                    }],
-                })
-            else:
-                options["format"] = "best[ext=mp4]/best"
-
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info = ydl.extract_info(url, download=True)
-                original = ydl.prepare_filename(info)
-
-            if mode == "audio":
-                filename = os.path.splitext(original)[0] + ".mp3"
-            else:
-                filename = original
-
-            if not os.path.exists(filename):
-                files = glob.glob(os.path.join(folder, "*"))
-                if not files:
-                    raise Exception("Fayl topilmadi")
-                filename = files[0]
-
-            if os.path.getsize(filename) > 49 * 1024 * 1024:
-                raise Exception("Fayl hajmi 49 MB dan katta")
-
-            with open(filename, "rb") as media:
-                if mode == "audio":
-                    bot.send_audio(
-                        chat_id, media,
-                        title=info.get("title", "Audio")
-                    )
-                else:
-                    bot.send_video(
-                        chat_id, media,
-                        supports_streaming=True,
-                        timeout=120
-                    )
-
-        bot.delete_message(chat_id, status.message_id)
-
-    except Exception as e:
-        logging.exception("Yuklash xatosi")
+    if not download_slots.acquire(blocking=False):
         bot.edit_message_text(
-            "❌ Yuklash amalga oshmadi.\n\n"
-            "Sabab: " + str(e)[:500],
-            chat_id,
+            "⏳ Hozir server band. Birozdan keyin qayta urinib ko'ring.",
+            message.chat.id,
             status.message_id
         )
+        return
 
-bot.infinity_polling(skip_pending=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="video_bot_") as folder:
+            file_path, title = download_video(url, folder)
+
+            size = file_path.stat().st_size
+
+            if size > MAX_FILE_SIZE:
+                raise RuntimeError(
+                    "Video hajmi Telegram bot uchun belgilangan "
+                    "chegaradan katta."
+                )
+
+            bot.edit_message_text(
+                "📤 Video Telegramga yuborilmoqda...",
+                message.chat.id,
+                status.message_id
+            )
+
+            caption = (
+                f"🎬 {title}\n\n"
+                f"📥 Yuklab olindi!\n"
+                f"🔗 {bot_link()}"
+            )
+
+            with open(file_path, "rb") as video:
+                if file_path.suffix.lower() == ".mp4":
+                    bot.send_video(
+                        message.chat.id,
+                        video,
+                        caption=caption[:1024],
+                        supports_streaming=True,
+                        reply_to_message_id=message.message_id,
+                        timeout=180
+                    )
+                else:
+                    bot.send_document(
+                        message.chat.id,
+                        video,
+                        caption=caption[:1024],
+                        reply_to_message_id=message.message_id,
+                        timeout=180
+                    )
+
+            add_download()
+
+            bot.delete_message(
+                message.chat.id,
+                status.message_id
+            )
+
+    except Exception as error:
+        add_error()
+        logger.exception("Video yuklashda xatolik")
+
+        error_text = str(error).lower()
+
+        if "max-filesize" in error_text or "file is larger" in error_text:
+            reason = "Video hajmi juda katta."
+        elif "private" in error_text or "login" in error_text:
+            reason = "Bu video yopiq yoki tizimga kirishni talab qiladi."
+        elif "unsupported url" in error_text:
+            reason = "Bu havola qo'llab-quvvatlanmaydi."
+        else:
+            reason = "Videoni yuklab bo'lmadi. Havolani tekshirib qayta urinib ko'ring."
+
+        try:
+            bot.edit_message_text(
+                f"❌ Xatolik!\n\n{reason}",
+                message.chat.id,
+                status.message_id
+            )
+        except Exception:
+            bot.send_message(message.chat.id, f"❌ {reason}")
+
+    finally:
+        download_slots.release()
+
+# =========================
+# BOTNI ISHGA TUSHIRISH
+# =========================
+
+if __name__ == "__main__":
+    logger.info("Bot ishga tushdi!")
+
+    bot.infinity_polling(
+        skip_pending=True,
+        timeout=30,
+        long_polling_timeout=30
+)
