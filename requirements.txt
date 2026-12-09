@@ -1,3 +1,7 @@
-
-pyTelegramBotAPI
+aiogram==3.22.0
 yt-dlp[default]
+aiohttp
+aiosqlite
+python-dotenv
+qrcode[pil]
+Pillow
