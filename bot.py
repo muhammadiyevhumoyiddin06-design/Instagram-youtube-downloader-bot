@@ -690,3 +690,371 @@ async def text_router(message: Message):
     if mode == "identify":
         await message.answer(tr(uid, "identify"))
        
+
+        return
+
+    await message.answer(
+        "Menyudan kerakli xizmatni tanlang yoki Instagram/YouTube havolasini yuboring.",
+        reply_markup=main_keyboard(),
+    )
+
+
+# =====================================================
+# SEVIMLILAR VA YUKLASHLAR TARIXI
+# =====================================================
+
+async def show_favorites(message: Message):
+    rows = await get_rows("favorites", message.from_user.id)
+
+    if not rows:
+        await message.answer(tr(message.from_user.id, "favorites_empty"))
+        return
+
+    body = "⭐ <b>Sevimlilar</b>\n\n"
+
+    for index, (title, url) in enumerate(rows, 1):
+        body += (
+            f"{index}. {html.escape(str(title))}\n"
+            f'<a href="{html.escape(str(url), quote=True)}">Havolani ochish</a>\n\n'
+        )
+
+    await message.answer(body, parse_mode="HTML", disable_web_page_preview=True)
+
+
+async def show_history(message: Message):
+    rows = await get_rows("downloads", message.from_user.id)
+
+    if not rows:
+        await message.answer(tr(message.from_user.id, "history_empty"))
+        return
+
+    body = "📥 <b>Yuklab olishlar tarixi</b>\n\n"
+
+    for index, (title, url) in enumerate(rows, 1):
+        body += (
+            f"{index}. {html.escape(str(title))}\n"
+            f'<a href="{html.escape(str(url), quote=True)}">Havolani ochish</a>\n\n'
+        )
+
+    await message.answer(body, parse_mode="HTML", disable_web_page_preview=True)
+
+
+# =====================================================
+# SEVIMLILARGA SAQLASH
+# =====================================================
+
+@dp.callback_query(F.data == "favorite:last")
+async def favorite_last_handler(callback: CallbackQuery):
+    uid = callback.from_user.id
+    item = LAST_ITEMS.get(uid)
+
+    if not item:
+        await callback.answer("Saqlash uchun ma'lumot topilmadi.", show_alert=True)
+        return
+
+    await save_favorite(uid, item["title"], item["url"])
+    await callback.answer("Sevimlilarga saqlandi!", show_alert=True)
+
+
+# =====================================================
+# QR-KOD
+# =====================================================
+
+async def create_qr(message: Message, url: str):
+    file_path = None
+
+    try:
+        file = tempfile.NamedTemporaryFile(
+            suffix=".png",
+            prefix="oromgina_qr_",
+            delete=False,
+        )
+        file_path = file.name
+        file.close()
+
+        qr = qrcode.make(url)
+        qr.save(file_path)
+
+        await message.answer_photo(
+            FSInputFile(file_path),
+            caption="📱 Havolangiz uchun QR-kod",
+        )
+
+    except Exception:
+        logger.exception("QR yaratishda xatolik")
+        await message.answer("QR-kod yaratishda xatolik yuz berdi.")
+
+    finally:
+        safe_remove(file_path)
+
+
+# =====================================================
+# QO'SHIQ QIDIRISH VA MATNI
+# =====================================================
+
+async def search_music(message: Message, query: str):
+    query = query.strip()
+
+    if not query:
+        await message.answer("Qo‘shiq nomini yoki ijrochi ismini yuboring.")
+        return
+
+    status = await message.answer("🔎 Qo‘shiq qidirilmoqda...")
+
+    try:
+        result = await get_lyrics(query)
+
+        if not result:
+            await message.answer(
+                "Qo‘shiq matni topilmadi.\n"
+                "Boshqa nom yoki ijrochi bilan urinib ko‘ring."
+            )
+            return
+
+        if isinstance(result, dict):
+            title = result.get("title") or query
+            artist = result.get("artist") or "Noma'lum ijrochi"
+            lyrics = result.get("lyrics") or ""
+        else:
+            title = query
+            artist = "Noma'lum ijrochi"
+            lyrics = str(result)
+
+        body = (
+            f"🎵 <b>{html.escape(str(title))}</b>\n"
+            f"👤 {html.escape(str(artist))}\n\n"
+        )
+
+        if lyrics:
+            body += "📜 " + html.escape(str(lyrics)[:3000])
+        else:
+            body += "Qo‘shiq matni topilmadi."
+
+        await message.answer(body, parse_mode="HTML")
+
+        search_url = (
+            "https://www.youtube.com/results?search_query="
+            + quote_plus(f"{title} {artist}")
+        )
+
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="▶️ YouTube'dan qidirish",
+                        url=search_url,
+                    )
+                ]
+            ]
+        )
+
+        await message.answer(
+            "Qo‘shiqni tinglash uchun:",
+            reply_markup=keyboard,
+        )
+
+    except Exception:
+        logger.exception("Musiqa qidirish xatosi")
+        await message.answer("Qidirishda xatolik yuz berdi.")
+
+    finally:
+        try:
+            await status.delete()
+        except Exception:
+            pass
+
+
+# =====================================================
+# TELEGRAMDAN AUDIO/VIDEO FAYLNI OLISH
+# =====================================================
+
+async def download_tg_file(file_id: str, suffix: str):
+    file_path = None
+
+    try:
+        telegram_file = await bot.get_file(file_id)
+
+        temp = tempfile.NamedTemporaryFile(
+            suffix=suffix,
+            prefix="oromgina_identify_",
+            delete=False,
+        )
+        file_path = temp.name
+        temp.close()
+
+        await bot.download_file(
+            telegram_file.file_path,
+            destination=file_path,
+        )
+
+        return file_path
+
+    except Exception:
+        logger.exception("Telegram faylini yuklab olishda xatolik")
+        safe_remove(file_path)
+        return None
+
+
+# =====================================================
+# AUDIO ORQALI QO'SHIQNI ANIQLASH
+# =====================================================
+
+@dp.message(F.audio | F.voice | F.video | F.document)
+async def incoming_media(message: Message):
+    uid = message.from_user.id
+
+    if not await check_subscription(uid):
+        await ask_subscription(message)
+        return
+
+    if USER_MODE.get(uid) != "identify":
+        await message.answer(
+            "Qo‘shiqni aniqlash uchun avval menyudan "
+            "🎧 «Qo‘shiqni aniqlash» tugmasini bosing."
+        )
+        return
+
+    source_path = None
+    audio_path = None
+    status = await message.answer("🎧 Audio tahlil qilinmoqda...")
+
+    try:
+        if message.audio:
+            source_path = await download_tg_file(
+                message.audio.file_id, ".mp3"
+            )
+
+        elif message.voice:
+            source_path = await download_tg_file(
+                message.voice.file_id, ".ogg"
+            )
+
+        elif message.video:
+            source_path = await download_tg_file(
+                message.video.file_id, ".mp4"
+            )
+
+        elif message.document:
+            suffix = Path(
+                message.document.file_name or "media.bin"
+            ).suffix or ".bin"
+
+            source_path = await download_tg_file(
+                message.document.file_id, suffix
+            )
+
+        if not source_path:
+            await message.answer("Faylni yuklab bo‘lmadi.")
+            return
+
+        if os.path.getsize(source_path) > MAX_UPLOAD:
+            await message.answer("Fayl hajmi juda katta.")
+            return
+
+        audio_path = source_path
+
+        if source_path.lower().endswith((".mp4", ".mov", ".mkv", ".webm")):
+            if not shutil.which("ffmpeg"):
+                await message.answer(
+                    "Serverda FFmpeg mavjud emas. "
+                    "Hozircha audio fayl yuborib ko‘ring."
+                )
+                return
+
+            audio_path = str(
+                Path(source_path).with_suffix(".mp3")
+            )
+
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-y",
+                "-i", source_path,
+                "-vn",
+                "-acodec", "libmp3lame",
+                "-b:a", "128k",
+                audio_path,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+
+            await process.wait()
+
+            if process.returncode != 0 or not os.path.isfile(audio_path):
+                await message.answer("Videodan audio ajratib bo‘lmadi.")
+                return
+
+        result = await identify_song(audio_path)
+
+        if not result or (isinstance(result, dict) and result.get("error")):
+            await message.answer(
+                "Qo‘shiq aniqlanmadi. Boshqa audio yuborib ko‘ring."
+            )
+            return
+
+        if isinstance(result, dict):
+            title = result.get("title") or "Noma'lum"
+            artist = result.get("artist") or "Noma'lum"
+            album = result.get("album") or ""
+            song_url = result.get("song_link") or ""
+        else:
+            title = str(result)
+            artist = "Noma'lum"
+            album = ""
+            song_url = ""
+
+        body = (
+            "🎵 <b>Qo‘shiq aniqlandi!</b>\n\n"
+            f"🎶 Nomi: {html.escape(str(title))}\n"
+            f"👤 Ijrochi: {html.escape(str(artist))}\n"
+        )
+
+        if album:
+            body += f"💿 Albom: {html.escape(str(album))}\n"
+
+        if song_url:
+            body += (
+                f'\n<a href="{html.escape(str(song_url), quote=True)}">'
+                "Qo‘shiqni ochish</a>"
+            )
+
+        await message.answer(body, parse_mode="HTML")
+
+    except Exception:
+        logger.exception("Qo‘shiqni aniqlashda xatolik")
+        await message.answer(
+            "Aniqlashda xatolik yuz berdi. Keyinroq urinib ko‘ring."
+        )
+
+    finally:
+        if source_path:
+            safe_remove(source_path)
+
+        if audio_path and audio_path != source_path:
+            safe_remove(audio_path)
+
+        try:
+            await status.delete()
+        except Exception:
+            pass
+
+
+# =====================================================
+# BOTNI ISHGA TUSHIRISH
+# =====================================================
+
+async def main():
+    await init_db()
+
+    logger.info("OromginaBot ishga tushmoqda...")
+
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        await dp.start_polling(bot)
+
+    finally:
+        await bot.session.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+    
