@@ -1,8 +1,8 @@
 
 """
-OromginaBot - Music Engine
-Musiqa qidirish, MP3 yuklash, remix, cover,
-lyrics va AudD orqali qo'shiqni aniqlash.
+OromginaBot - Professional Music Engine
+Music search, MP3/video download, remix, cover,
+lyrics, AudD recognition and temporary file cleanup.
 Python 3.11+
 """
 
@@ -12,6 +12,7 @@ import asyncio
 import logging
 import tempfile
 import shutil
+import time
 from pathlib import Path
 
 import aiohttp
@@ -24,16 +25,18 @@ DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", "downloads"))
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 AUDD_API_KEY = os.getenv("AUDD_API_KEY", "")
+
 MAX_AUDIO_SIZE = 45 * 1024 * 1024
+MAX_VIDEO_SIZE = 49 * 1024 * 1024
 MAX_DURATION = 900
 
 _download_lock = asyncio.Semaphore(2)
 _search_lock = asyncio.Semaphore(3)
 
 
-# ----------------------------------
+# ==================================
 # YORDAMCHI FUNKSIYALAR
-# ----------------------------------
+# ==================================
 
 def clean_text(value, limit=180):
     value = str(value or "")
@@ -47,11 +50,15 @@ def format_duration(seconds):
         seconds = int(seconds)
         if seconds < 0:
             return "Noma'lum"
+
         hours, rem = divmod(seconds, 3600)
         minutes, seconds = divmod(rem, 60)
+
         if hours:
             return f"{hours}:{minutes:02d}:{seconds:02d}"
+
         return f"{minutes}:{seconds:02d}"
+
     except (TypeError, ValueError):
         return "Noma'lum"
 
@@ -61,11 +68,22 @@ def valid_youtube_url(url):
         return False
 
     return bool(re.match(
-        r"^https?://(www\.)?"
+        r"^https?://(www\.|m\.)?"
         r"(youtube\.com|youtu\.be)/",
         url.strip(),
         re.I
     ))
+
+
+def _duration_filter(info, *, incomplete=False):
+    """15 daqiqadan uzun videolarni rad etadi."""
+
+    duration = info.get("duration")
+
+    if duration is not None and duration > MAX_DURATION:
+        return "Video 15 daqiqadan uzun."
+
+    return None
 
 
 def _base_options():
@@ -73,15 +91,20 @@ def _base_options():
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "socket_timeout": 20,
-        "retries": 2,
-        "fragment_retries": 2,
+        "socket_timeout": 25,
+        "retries": 3,
+        "fragment_retries": 3,
+        "ignoreerrors": False,
     }
 
 
-# ----------------------------------
+def _error_result(error):
+    return {"error": clean_text(error, 300)}
+
+
+# ==================================
 # MUSIQA QIDIRISH
-# ----------------------------------
+# ==================================
 
 def _search_sync(query, limit):
     options = {
@@ -103,6 +126,7 @@ def _search_sync(query, limit):
             continue
 
         video_id = item.get("id")
+
         if not video_id:
             continue
 
@@ -131,23 +155,24 @@ async def search_music(query, limit=8):
     if len(query) < 2:
         return []
 
-    limit = max(1, min(int(limit), 10))
+    try:
+        limit = max(1, min(int(limit), 10))
+    except (TypeError, ValueError):
+        limit = 8
 
     async with _search_lock:
         try:
             return await asyncio.to_thread(
-                _search_sync,
-                query,
-                limit
+                _search_sync, query, limit
             )
         except Exception:
             logger.exception("Musiqa qidirishda xato")
             return []
 
 
-# ----------------------------------
+# ==================================
 # REMIX, COVER VA O'XSHASH MUSIQA
-# ----------------------------------
+# ==================================
 
 async def search_similar(query, category="similar", limit=6):
     categories = {
@@ -161,15 +186,16 @@ async def search_similar(query, category="similar", limit=6):
     }
 
     suffix = categories.get(category, "similar songs")
+
     return await search_music(
         f"{clean_text(query, 150)} {suffix}",
         limit
     )
 
 
-# ----------------------------------
+# ==================================
 # MP3 YUKLASH
-# ----------------------------------
+# ==================================
 
 def _download_sync(url, folder, quality):
     quality = str(quality)
@@ -182,9 +208,7 @@ def _download_sync(url, folder, quality):
         "format": "bestaudio/best",
         "outtmpl": str(Path(folder) / "%(id)s.%(ext)s"),
         "max_filesize": MAX_AUDIO_SIZE,
-        "match_filter": yt_dlp.utils.match_filter_func(
-            f"duration > {MAX_DURATION}"
-        ),
+        "match_filter": _duration_filter,
         "postprocessors": [{
             "key": "FFmpegExtractAudio",
             "preferredcodec": "mp3",
@@ -195,18 +219,24 @@ def _download_sync(url, folder, quality):
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=True)
         filename = ydl.prepare_filename(info)
-        mp3_path = str(Path(filename).with_suffix(".mp3"))
 
-    if not os.path.isfile(mp3_path):
-        raise FileNotFoundError("MP3 fayli topilmadi")
+    mp3_path = Path(filename).with_suffix(".mp3")
 
-    size = os.path.getsize(mp3_path)
+    if not mp3_path.is_file():
+        candidates = list(Path(folder).glob("*.mp3"))
+
+        if not candidates:
+            raise FileNotFoundError("MP3 fayli topilmadi.")
+
+        mp3_path = candidates[0]
+
+    size = mp3_path.stat().st_size
 
     if size > MAX_AUDIO_SIZE:
-        raise ValueError("Fayl hajmi belgilangan chegaradan katta")
+        raise ValueError("MP3 fayli 45 MB dan katta.")
 
     return {
-        "path": mp3_path,
+        "path": str(mp3_path),
         "title": clean_text(info.get("title", "Musiqa")),
         "artist": clean_text(
             info.get("artist")
@@ -222,11 +252,11 @@ def _download_sync(url, folder, quality):
 
 async def download_mp3(url, quality="192"):
     if not valid_youtube_url(url):
-        return {"error": "YouTube havolasi noto'g'ri."}
+        return _error_result("YouTube havolasi noto'g'ri.")
 
     async with _download_lock:
         folder = tempfile.mkdtemp(
-            prefix="oromgina_",
+            prefix="oromgina_music_",
             dir=str(DOWNLOAD_DIR)
         )
 
@@ -237,38 +267,37 @@ async def download_mp3(url, quality="192"):
                 folder,
                 quality
             )
+
             result["temp_dir"] = folder
             return result
 
         except Exception as error:
             logger.exception("MP3 yuklash xatosi")
             shutil.rmtree(folder, ignore_errors=True)
-
-            return {
-                "error": clean_text(str(error), 300)
-            }
+            return _error_result(error)
 
 
-# ----------------------------------
+# ==================================
 # VIDEO YUKLASH
-# ----------------------------------
+# ==================================
 
 def _video_sync(url, folder, quality):
     formats = {
-        "360": "best[height<=360]/best",
-        "480": "best[height<=480]/best",
-        "720": "best[height<=720]/best",
-        "1080": "best[height<=1080]/best",
-        "best": "best",
+        "360": "best[height<=360][ext=mp4]/best[height<=360]/best",
+        "480": "best[height<=480][ext=mp4]/best[height<=480]/best",
+        "720": "best[height<=720][ext=mp4]/best[height<=720]/best",
+        "1080": "best[height<=1080][ext=mp4]/best[height<=1080]/best",
+        "best": "best[ext=mp4]/best",
     }
 
-    selected = formats.get(str(quality), formats["best"])
+    selected = formats.get(str(quality), formats["720"])
 
     options = {
         **_base_options(),
         "format": selected,
         "outtmpl": str(Path(folder) / "%(id)s.%(ext)s"),
-        "max_filesize": MAX_AUDIO_SIZE,
+        "max_filesize": MAX_VIDEO_SIZE,
+        "match_filter": _duration_filter,
         "merge_output_format": "mp4",
     }
 
@@ -278,22 +307,24 @@ def _video_sync(url, folder, quality):
 
     path = Path(filename)
 
-    if not path.exists():
-        candidates = list(Path(folder).glob("*"))
+    if not path.is_file():
         candidates = [
-            p for p in candidates
-            if p.is_file() and p.suffix.lower() in (
+            p for p in Path(folder).glob("*")
+            if p.is_file()
+            and p.suffix.lower() in (
                 ".mp4", ".mkv", ".webm"
             )
         ]
+
         if not candidates:
-            raise FileNotFoundError("Video fayli topilmadi")
+            raise FileNotFoundError("Video fayli topilmadi.")
+
         path = candidates[0]
 
     size = path.stat().st_size
 
-    if size > MAX_AUDIO_SIZE:
-        raise ValueError("Video Telegram uchun juda katta")
+    if size > MAX_VIDEO_SIZE:
+        raise ValueError("Video 49 MB dan katta.")
 
     return {
         "path": str(path),
@@ -301,12 +332,13 @@ def _video_sync(url, folder, quality):
         "duration": info.get("duration"),
         "duration_text": format_duration(info.get("duration")),
         "size": size,
+        "thumbnail": info.get("thumbnail"),
     }
 
 
 async def download_video(url, quality="720"):
     if not valid_youtube_url(url):
-        return {"error": "YouTube havolasi noto'g'ri."}
+        return _error_result("YouTube havolasi noto'g'ri.")
 
     async with _download_lock:
         folder = tempfile.mkdtemp(
@@ -321,18 +353,19 @@ async def download_video(url, quality="720"):
                 folder,
                 quality
             )
+
             result["temp_dir"] = folder
             return result
 
         except Exception as error:
             logger.exception("Video yuklash xatosi")
             shutil.rmtree(folder, ignore_errors=True)
-            return {"error": clean_text(str(error), 300)}
+            return _error_result(error)
 
 
-# ----------------------------------
+# ==================================
 # QO'SHIQ MATNI - LRCLIB
-# ----------------------------------
+# ==================================
 
 async def get_lyrics(query):
     query = clean_text(query, 200)
@@ -358,7 +391,7 @@ async def get_lyrics(query):
 
                 data = await response.json()
 
-        if not isinstance(data, list) or not data:
+        if not isinstance(data, list):
             return None
 
         for item in data:
@@ -383,23 +416,21 @@ async def get_lyrics(query):
         return None
 
 
-# ----------------------------------
+# ==================================
 # AUDD - QO'SHIQNI ANIQLASH
-# ----------------------------------
+# ==================================
 
 async def identify_song(file_path):
     if not AUDD_API_KEY:
-        return {
-            "error": "AUDD_API_KEY sozlanmagan."
-        }
+        return _error_result("AUDD_API_KEY sozlanmagan.")
 
     if not os.path.isfile(file_path):
-        return {"error": "Audio fayl topilmadi."}
+        return _error_result("Audio fayl topilmadi.")
 
     try:
         timeout = aiohttp.ClientTimeout(total=45)
-
         form = aiohttp.FormData()
+
         form.add_field("api_token", AUDD_API_KEY)
 
         with open(file_path, "rb") as audio:
@@ -417,12 +448,18 @@ async def identify_song(file_path):
                     "https://api.audd.io/",
                     data=form
                 ) as response:
+
+                    if response.status != 200:
+                        return _error_result(
+                            f"AudD server xatosi: {response.status}"
+                        )
+
                     data = await response.json()
 
         result = data.get("result")
 
         if not result:
-            return {"error": "Qo'shiq aniqlanmadi."}
+            return _error_result("Qo'shiq aniqlanmadi.")
 
         return {
             "title": clean_text(result.get("title")),
@@ -436,20 +473,40 @@ async def identify_song(file_path):
 
     except Exception:
         logger.exception("AudD aniqlash xatosi")
-        return {"error": "Audio aniqlashda xatolik yuz berdi."}
+        return _error_result("Audio aniqlashda xatolik.")
 
 
-# ----------------------------------
-# FAYLNI TOZALASH
-# ----------------------------------
+async def recognize_music(file_path):
+    """bot.py uchun moslik funksiyasi."""
+
+    result = await identify_song(file_path)
+
+    if not isinstance(result, dict) or result.get("error"):
+        return None
+
+    return {
+        "title": result.get("title", ""),
+        "artist": result.get("artist", ""),
+        "album": result.get("album", ""),
+        "release_date": result.get("release_date", ""),
+        "song_link": result.get("spotify", ""),
+    }
+
+
+# Eski chaqiruvlar bilan moslik
+recognize_song = recognize_music
+
+
+# ==================================
+# FAYLLARNI TOZALASH
+# ==================================
 
 def cleanup_file(path):
-    """Bitta vaqtinchalik faylni o'chiradi."""
-
     try:
         if path and os.path.isfile(path):
             os.remove(path)
             return True
+
     except OSError:
         logger.exception("Faylni o'chirishda xato")
 
@@ -457,25 +514,20 @@ def cleanup_file(path):
 
 
 def cleanup_temp(temp_dir):
-    """Yuklash uchun yaratilgan papkani o'chiradi."""
-
     try:
         if temp_dir and os.path.isdir(temp_dir):
             shutil.rmtree(temp_dir, ignore_errors=True)
             return True
+
     except OSError:
         logger.exception("Vaqtinchalik papkani tozalashda xato")
 
     return False
 
 
-# ----------------------------------
-# ESKI FAYLLARNI TOZALASH
-# ----------------------------------
-
 def cleanup_old_files(max_age_hours=6):
-    now = __import__("time").time()
     removed = 0
+    now = time.time()
 
     try:
         for item in DOWNLOAD_DIR.iterdir():
@@ -497,4 +549,3 @@ def cleanup_old_files(max_age_hours=6):
         logger.exception("Downloads papkasini o'qib bo'lmadi")
 
     return removed
-        
