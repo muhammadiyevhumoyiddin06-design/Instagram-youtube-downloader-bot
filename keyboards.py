@@ -1,121 +1,30 @@
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
-from aiogram.types import (
-    ReplyKeyboardMarkup,
-    KeyboardButton,
-    InlineKeyboardMarkup,
-    InlineKeyboardButton,
-)
+from texts import BUTTONS
 
 
-def main_keyboard():
+def main_menu(lang):
+    b = [KeyboardButton(text=x) for x in BUTTONS[lang]]
     return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(text="🎬 Video yuklash"),
-                KeyboardButton(text="🎵 MP3 yuklash"),
-            ],
-            [
-                KeyboardButton(text="🔎 Qo‘shiq qidirish"),
-                KeyboardButton(text="🎧 Qo‘shiqni aniqlash"),
-            ],
-            [
-                KeyboardButton(text="⭐ Sevimlilar"),
-                KeyboardButton(text="📥 Yuklashlar tarixi"),
-            ],
-            [
-                KeyboardButton(text="📱 QR-kod"),
-                KeyboardButton(text="ℹ️ Yordam"),
-            ],
-        ],
-        resize_keyboard=True,
-        input_field_placeholder="Kerakli bo‘limni tanlang..."
+        keyboard=[b[0:2], b[2:4], b[4:6], b[6:8], b[8:]], resize_keyboard=True
     )
 
 
-def quality_keyboard():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="360p",
-                    callback_data="quality:360"
-                ),
-                InlineKeyboardButton(
-                    text="480p",
-                    callback_data="quality:480"
-                ),
-            ],
-            [
-                InlineKeyboardButton(
-                    text="720p",
-                    callback_data="quality:720"
-                ),
-                InlineKeyboardButton(
-                    text="1080p",
-                    callback_data="quality:1080"
-                ),
-            ],
-            [
-                InlineKeyboardButton(
-                    text="Eng yaxshi sifat",
-                    callback_data="quality:best"
-                ),
-            ],
-        ]
-    )
+def tracks_keyboard(tracks):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=t["title"][:60], callback_data=f"m:{t['id']}")]
+        for t in tracks
+    ])
 
 
-def favorite_keyboard():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="⭐ Sevimlilarga qo‘shish",
-                    callback_data="favorite:last"
-                )
-            ]
-        ]
-    )
+def fav_keyboard(track_id):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⭐", callback_data=f"f:{track_id}")]
+    ])
 
 
-def subscription_keyboard(channel):
-    channel = channel.strip()
- def admin_keyboard():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="📊 Statistika",
-                    callback_data="admin:stats"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🏠 Asosiy menyu",
-                    callback_data="admin:home"
-                )
-            ],
-        ]
-     )
-    if channel.startswith("@"):
-        channel_url = f"https://t.me/{channel[1:]}"
-    else:
-        channel_url = channel
-
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="📢 Kanalga obuna bo‘lish",
-                    url=channel_url
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="✅ Obunani tekshirish",
-                    callback_data="check_sub"
-                )
-            ],
-        ]
-    )
-    
+lang_keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+    InlineKeyboardButton(text="🇺🇿 O'zbek", callback_data="l:uz"),
+    InlineKeyboardButton(text="🇷🇺 Русский", callback_data="l:ru"),
+    InlineKeyboardButton(text="🇬🇧 English", callback_data="l:en"),
+]])
