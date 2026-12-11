@@ -7,135 +7,99 @@ from aiogram.types import (
 )
 
 
-# ASOSIY MENYU
-def main_menu():
+def main_keyboard():
     return ReplyKeyboardMarkup(
         keyboard=[
             [
-                KeyboardButton(text="📥 Video yuklash"),
-                KeyboardButton(text="🎵 Musiqa qidirish"),
+                KeyboardButton(text="🎬 Video yuklash"),
+                KeyboardButton(text="🎵 MP3 yuklash"),
             ],
             [
-                KeyboardButton(text="🎧 Musiqa aniqlash"),
-                KeyboardButton(text="📝 Qo‘shiq matni"),
+                KeyboardButton(text="🔎 Qo‘shiq qidirish"),
+                KeyboardButton(text="🎧 Qo‘shiqni aniqlash"),
             ],
             [
                 KeyboardButton(text="⭐ Sevimlilar"),
-                KeyboardButton(text="📚 Tarix"),
+                KeyboardButton(text="📥 Yuklashlar tarixi"),
             ],
             [
-                KeyboardButton(text="⚙️ Sozlamalar"),
+                KeyboardButton(text="📱 QR-kod"),
                 KeyboardButton(text="ℹ️ Yordam"),
             ],
         ],
         resize_keyboard=True,
+        input_field_placeholder="Kerakli bo‘limni tanlang..."
     )
 
 
-# VIDEO SIFATINI TANLASH
 def quality_keyboard():
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
                     text="360p",
-                    callback_data="quality:360",
+                    callback_data="quality:360"
                 ),
                 InlineKeyboardButton(
                     text="480p",
-                    callback_data="quality:480",
+                    callback_data="quality:480"
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="720p HD",
-                    callback_data="quality:720",
+                    text="720p",
+                    callback_data="quality:720"
                 ),
                 InlineKeyboardButton(
-                    text="1080p Full HD",
-                    callback_data="quality:1080",
+                    text="1080p",
+                    callback_data="quality:1080"
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    text="⭐ Eng yaxshi sifat",
-                    callback_data="quality:best",
+                    text="Eng yaxshi sifat",
+                    callback_data="quality:best"
                 ),
             ],
         ]
     )
 
 
-# MUSIQA QIDIRISH NATIJALARI
-def music_results_keyboard(results):
-    buttons = []
-
-    for index, item in enumerate(results[:8]):
-        title = item.get("title", "Noma’lum musiqa")
-
-        buttons.append([
-            InlineKeyboardButton(
-                text=f"🎵 {title[:45]}",
-                callback_data=f"music:{index}",
-            )
-        ])
-
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
-
-
-# ORQAGA QAYTISH
-def back_keyboard():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(text="⬅️ Orqaga"),
-                KeyboardButton(text="🏠 Bosh menyu"),
-            ]
-        ],
-        resize_keyboard=True,
-    )
-
-
-# ADMIN MENYUSI
-def admin_keyboard():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(text="📊 Statistika"),
-                KeyboardButton(text="👥 Foydalanuvchilar"),
-            ],
-            [
-                KeyboardButton(text="📢 Xabar yuborish"),
-                KeyboardButton(text="🚫 Bloklash"),
-            ],
-            [
-                KeyboardButton(text="🏠 Bosh menyu"),
-            ],
-        ],
-        resize_keyboard=True,
-    )
-
-
-# TIL TANLASH
-def language_keyboard():
+def favorite_keyboard():
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🇺🇿 O‘zbekcha",
-                    callback_data="lang:uz",
-                ),
+                    text="⭐ Sevimlilarga qo‘shish",
+                    callback_data="favorite:last"
+                )
+            ]
+        ]
+    )
+
+
+def subscription_keyboard(channel):
+    channel = channel.strip()
+
+    if channel.startswith("@"):
+        channel_url = f"https://t.me/{channel[1:]}"
+    else:
+        channel_url = channel
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
                 InlineKeyboardButton(
-                    text="🇷🇺 Русский",
-                    callback_data="lang:ru",
-                ),
+                    text="📢 Kanalga obuna bo‘lish",
+                    url=channel_url
+                )
             ],
             [
                 InlineKeyboardButton(
-                    text="🇬🇧 English",
-                    callback_data="lang:en",
-                ),
+                    text="✅ Obunani tekshirish",
+                    callback_data="check_sub"
+                )
             ],
         ]
-                )
+    )
     
