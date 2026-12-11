@@ -1,6 +1,4 @@
-aiogram==3.22.0
-yt-dlp[default]
-aiohttp
-aiosqlite
-python-dotenv
-qrcode[pil]
+aiogram>=3.13,<4.0
+aiosqlite>=0.20
+yt-dlp>=2025.1.15
+qrcode[pil]>=8.0
