@@ -1,260 +1,90 @@
-
 import asyncio
 import logging
-import os
-import re
-import shutil
 import tempfile
-from pathlib import Path
-from urllib.parse import quote_plus
 
-import yt_dlp
+from aiogram import Bot, F, Router
+from aiogram.types import CallbackQuery, FSInputFile, Message
+from shazamio import Shazam
+from yt_dlp import YoutubeDL
 
-logger = logging.getLogger("OromginaBot.Music")
+from database import add_favorite, add_history, get_lang
+from downloader import download
+from keyboards import fav_keyboard, tracks_keyboard
+from texts import T
 
-MAX_AUDIO_SIZE = 49 * 1024 * 1024
-MAX_AUDIO_DURATION = 15 * 60
-SOCKET_TIMEOUT = 30
-RETRIES = 3
-
-YOUTUBE_SEARCH_URL = "https://www.youtube.com/results?search_query="
-
-
-def clean_text(value):
-    """Matnni xavfsiz va tartibli ko‘rinishga keltiradi."""
-    if value is None:
-        return ""
-
-    return re.sub(r"\s+", " ", str(value)).strip()
+router = Router()
 
 
-def safe_filename(value):
-    """Fayl nomini xavfsizlashtiradi."""
-    value = clean_text(value)
-    value = re.sub(r'[\\/:*?"<>|]+', "_", value)
-    value = value.strip(" ._")
-
-    return (value or "audio")[:100]
+def _search(query):
+    with YoutubeDL({"quiet": True, "extract_flat": True}) as ydl:
+        result = ydl.extract_info(f"ytsearch5:{query}", download=False)
+    return [{"id": e["id"], "title": e.get("title") or e["id"]} for e in result["entries"]]
 
 
-def validate_search_query(query):
-    """Musiqa qidiruv so‘rovini tekshiradi."""
-    query = clean_text(query)
-
-    if len(query) < 2:
-        raise ValueError("Qo‘shiq nomini to‘liqroq yozing.")
-
-    if len(query) > 200:
-        raise ValueError("Qidiruv matni juda uzun.")
-
-    return query
-
-
-def make_search_url(query):
-    """YouTube qidiruv havolasini yaratadi."""
-    query = validate_search_query(query)
-    return YOUTUBE_SEARCH_URL + quote_plus(query)
-    
-def search_music(query: str, limit: int = 5) -> list:
-    """YouTube orqali qo‘shiq qidiradi."""
-
-    query = validate_search_query(query)
-
-    options = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "extract_flat": True,
-        "noplaylist": True,
-        "socket_timeout": SOCKET_TIMEOUT,
-        "playlistend": max(1, min(limit, 10)),
-    }
-
+async def search_music(message: Message, query: str):
+    t = T[get_lang(message.from_user.id)]
+    wait = await message.answer(t["wait"])
     try:
-        with yt_dlp.YoutubeDL(options) as ydl:
-            result = ydl.extract_info(
-                "ytsearch" + str(limit) + ":" + query,
-                download=False
-            )
-
-        entries = result.get("entries") or []
-        songs = []
-
-        for item in entries:
-            if not item:
-                continue
-
-            video_id = item.get("id")
-            title = clean_text(item.get("title"))
-
-            if not video_id or not title:
-                continue
-
-            songs.append({
-                "title": title,
-                "artist": clean_text(item.get("channel"))
-                          or clean_text(item.get("uploader"))
-                          or "Noma’lum",
-                "url": "https://www.youtube.com/watch?v=" + video_id,
-                "duration": item.get("duration"),
-                "thumbnail": item.get("thumbnail"),
-            })
-
-        return songs
-
-    except Exception as error:
-        logger.exception("Musiqa qidirishda xatolik: %s", error)
-        return []
-
-
-async def get_music_info(query: str) -> list:
-    """Asinxron rejimda musiqa qidiradi."""
-    return await asyncio.to_thread(search_music, query)
-
-
-def get_lyrics(query: str):
-    """Qo‘shiq matni uchun qidiruv havolasini qaytaradi."""
-
-    query = validate_search_query(query)
-
-    search_query = quote_plus(query + " lyrics")
-
-    return {
-        "title": query,
-        "lyrics": None,
-        "source": "Lyrics qidiruvi",
-        "url": "https://www.google.com/search?q=" + search_query,
-    }
-
-
-async def search_lyrics(query: str):
-    """Qo‘shiq matni qidiruvini asinxron bajaradi."""
-    return await asyncio.to_thread(get_lyrics, query)
-
-def _download_mp3_sync(url: str) -> dict:
-    """YouTube havolasidan MP3 yuklaydi."""
-
-    temp_dir = tempfile.mkdtemp(prefix="oromgina_music_")
-    folder = Path(temp_dir)
-
-    options = {
-        "format": "bestaudio/best",
-        "outtmpl": str(folder / "%(title).80s_%(id)s.%(ext)s"),
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "socket_timeout": SOCKET_TIMEOUT,
-        "retries": RETRIES,
-        "max_filesize": MAX_AUDIO_SIZE,
-        "postprocessors": [{
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "mp3",
-            "preferredquality": "192",
-        }],
-    }
-
-    try:
-        with yt_dlp.YoutubeDL(options) as ydl:
-            info = ydl.extract_info(url, download=True)
-
-            if not info:
-                raise ValueError("Audio ma’lumoti topilmadi.")
-
-            duration = info.get("duration")
-
-            if duration and duration > MAX_AUDIO_DURATION:
-                raise ValueError("Audio 15 daqiqadan uzun.")
-
-            title = clean_text(info.get("title")) or "Noma’lum"
-
-            files = [
-                item for item in folder.iterdir()
-                if item.is_file() and item.suffix.lower() == ".mp3"
-            ]
-
-            if not files:
-                raise ValueError(
-                    "MP3 fayli tayyorlanmadi. FFmpeg o‘rnatilganini tekshiring."
-                )
-
-            audio_path = max(
-                files,
-                key=lambda item: item.stat().st_size
-            )
-
-            if audio_path.stat().st_size > MAX_AUDIO_SIZE:
-                raise ValueError("MP3 fayli 49 MB dan katta.")
-
-            return {
-                "path": str(audio_path),
-                "temp_dir": temp_dir,
-                "title": title,
-                "artist": clean_text(info.get("artist"))
-                          or clean_text(info.get("uploader"))
-                          or "Noma’lum",
-                "duration": duration,
-            }
-
+        tracks = await asyncio.to_thread(_search, query)
     except Exception:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        raise
-
-
-async def download_mp3(url: str) -> dict:
-    """MP3 yuklashni botning asosiy oqimidan tashqarida bajaradi."""
-
-    return await asyncio.to_thread(_download_mp3_sync, url)
-
-
-def cleanup_music_file(result: dict):
-    """MP3 uchun vaqtinchalik papkani tozalaydi."""
-
-    if not isinstance(result, dict):
+        logging.exception("search")
+        await wait.edit_text(t["error"])
         return
+    if not tracks:
+        await wait.edit_text(t["empty"])
+        return
+    await wait.edit_text(t["choose"], reply_markup=tracks_keyboard(tracks))
 
-    temp_dir = result.get("temp_dir")
 
-    if temp_dir:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-    
-def identify_song(audio_path: str) -> dict:
-    """
-    Audio orqali qo‘shiqni aniqlash.
+@router.callback_query(F.data.startswith("m:"))
+async def send_track(call: CallbackQuery):
+    t = T[get_lang(call.from_user.id)]
+    await call.answer(t["wait"])
+    track_id = call.data[2:]
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            path, title = await download(
+                f"https://www.youtube.com/watch?v={track_id}", folder, audio=True)
+            await call.message.answer_audio(
+                FSInputFile(path), title=title, reply_markup=fav_keyboard(track_id))
+        add_history(call.from_user.id, f"🎵 {title}")
+    except Exception:
+        logging.exception("track")
+        await call.message.answer(t["error"])
 
-    Haqiqiy aniqlash uchun ACRCloud yoki AudD API
-    kaliti va xizmat integratsiyasi talab qilinadi.
-    """
 
-    path = Path(audio_path)
+@router.callback_query(F.data.startswith("f:"))
+async def save_favorite(call: CallbackQuery):
+    audio = call.message.audio
+    add_favorite(call.from_user.id, call.data[2:], (audio and audio.title) or "Audio")
+    await call.answer(T[get_lang(call.from_user.id)]["saved"])
 
-    if not path.is_file():
-        return {
-            "success": False,
-            "error": "Audio fayli topilmadi.",
-        }
 
-    if path.stat().st_size == 0:
-        return {
-            "success": False,
-            "error": "Audio fayli bo‘sh.",
-        }
+@router.message(F.voice | F.audio | F.video | F.video_note)
+async def recognize(message: Message, bot: Bot):
+    t = T[get_lang(message.from_user.id)]
+    media = message.voice or message.audio or message.video or message.video_note
+    if (media.file_size or 0) > 20 * 1024 * 1024:
+        await message.answer(t["big"])
+        return
+    wait = await message.answer(t["wait"])
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            path = f"{folder}/input"
+            await bot.download(media, destination=path)
+            result = await Shazam().recognize(path)
+        track = result.get("track")
+        if not track:
+            await wait.edit_text(t["empty"])
+            return
+        name = f"{track.get('subtitle', '')} - {track.get('title', '')}"
+        await wait.edit_text(f"🎧 {name}")
+        await search_music_for(message, name)
+    except Exception:
+        logging.exception("shazam")
+        await wait.edit_text(t["error"])
 
-    api_key = os.getenv("AUDD_API_TOKEN", "").strip()
 
-    if not api_key:
-        return {
-            "success": False,
-            "error": (
-                "Qo‘shiqni avtomatik aniqlash xizmati "
-                "hali sozlanmagan. AUDD_API_TOKEN kerak."
-            ),
-        }
-
-    return {
-        "success": False,
-        "error": (
-            "AudD API integratsiyasi keyingi bosqichda "
-            "sozlanadi."
-        ),
-    }
+async def search_music_for(message: Message, name: str):
+    await search_music(message, name)
     
