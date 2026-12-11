@@ -80,7 +80,23 @@ def favorite_keyboard():
 
 def subscription_keyboard(channel):
     channel = channel.strip()
-
+ def admin_keyboard():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📊 Statistika",
+                    callback_data="admin:stats"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="🏠 Asosiy menyu",
+                    callback_data="admin:home"
+                )
+            ],
+        ]
+     )
     if channel.startswith("@"):
         channel_url = f"https://t.me/{channel[1:]}"
     else:
