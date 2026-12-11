@@ -1,4 +1,5 @@
-aiogram>=3.13,<4.0
-aiosqlite>=0.20
-yt-dlp>=2025.1.15
-qrcode[pil]>=8.0
+aiogram>=3.13,<4
+yt-dlp[default]
+python-dotenv>=1.0
+shazamio>=0.7
+qrcode[pil]
