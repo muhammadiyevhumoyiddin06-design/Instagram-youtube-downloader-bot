@@ -41,6 +41,14 @@ from music import (
     download_mp3,
 )
 
+from keyboards import (
+    main_keyboard,
+    quality_keyboard,
+    favorite_keyboard,
+    subscription_keyboard,
+)
+
+
 # ==========================================
 # LOGGING
 # ==========================================
