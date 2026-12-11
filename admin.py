@@ -1,58 +1,32 @@
+import asyncio
 
-import logging
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.types import Message
 
 from config import ADMIN_IDS
-from keyboards import admin_keyboard
-from database import get_stats
+from database import count_users, get_user_ids
 
-logger = logging.getLogger("OromginaBot.Admin")
-
-
-def is_admin(user_id: int) -> bool:
-    """Foydalanuvchi administrator ekanini tekshiradi."""
-    try:
-        return int(user_id) in ADMIN_IDS
-    except (TypeError, ValueError):
-        return False
+router = Router()
+router.message.filter(F.from_user.id.in_(ADMIN_IDS))
 
 
-def admin_required(user_id: int) -> bool:
-    """Admin huquqini tekshirish uchun yordamchi funksiya."""
-    return is_admin(user_id)
+@router.message(Command("stat"))
+async def stats(message: Message):
+    await message.answer(f"👥 Foydalanuvchilar: {count_users()}")
 
 
-def get_admin_menu():
-    """Administrator menyusini qaytaradi."""
-    return admin_keyboard()
-
-
-async def get_admin_statistics():
-    """Bot statistikasini qaytaradi."""
-    try:
-        users, history, favorites = await get_stats()
-
-        return {
-            "users": users,
-            "history": history,
-            "favorites": favorites
-        }
-
-    except Exception:
-        logger.exception("Statistikani olishda xatolik")
-        return None
-
-
-async def format_admin_statistics():
-    """Statistikani matn ko‘rinishida tayyorlaydi."""
-    stats = await get_admin_statistics()
-
-    if stats is None:
-        return "⚠️ Statistikani olishda xatolik yuz berdi."
-
-    return (
-        "📊 OROMGINABOT STATISTIKASI\n\n"
-        f"👥 Foydalanuvchilar: {stats['users']}\n"
-        f"📥 Amallar soni: {stats['history']}\n"
-        f"⭐ Sevimli qo‘shiqlar: {stats['favorites']}"
-    )
-  
+@router.message(Command("send"))
+async def broadcast(message: Message):
+    if not message.reply_to_message:
+        await message.answer("Xabarga javob (reply) qilib /send yozing.")
+        return
+    sent = 0
+    for user_id in get_user_ids():
+        try:
+            await message.reply_to_message.copy_to(user_id)
+            sent += 1
+        except Exception:
+            pass  # botni bloklagan foydalanuvchi
+        await asyncio.sleep(0.05)
+    await message.answer(f"✅ {sent} ta foydalanuvchiga yuborildi.")
