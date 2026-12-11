@@ -1,144 +1,64 @@
+import sqlite3
 
-import aiosqlite
-from datetime import datetime
-
-DB_NAME = "oromgina.db"
+from config import DB_PATH
 
 
-async def init_db():
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                user_id INTEGER PRIMARY KEY,
-                username TEXT,
-                full_name TEXT,
-                joined_at TEXT
-            )
-        """)
-
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                title TEXT,
-                url TEXT,
-                media_type TEXT,
-                created_at TEXT
-            )
-        """)
-
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS favorites (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                title TEXT,
-                url TEXT NOT NULL,
-                created_at TEXT,
-                UNIQUE(user_id, url)
-            )
-        """)
-
-        await db.commit()
+def _run(sql, params=()):
+    con = sqlite3.connect(DB_PATH)
+    try:
+        with con:
+            return con.execute(sql, params).fetchall()
+    finally:
+        con.close()
 
 
-async def add_user(user_id, username=None, full_name=None):
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("""
-            INSERT OR IGNORE INTO users
-            (user_id, username, full_name, joined_at)
-            VALUES (?, ?, ?, ?)
-        """, (
-            user_id,
-            username,
-            full_name,
-            datetime.now().isoformat()
-        ))
-        await db.commit()
+def init_db():
+    _run("CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT)")
 
 
-async def add_history(user_id, title, url, kind="video"):
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("""
-            INSERT INTO history
-            (user_id, title, url, media_type, created_at)
-            VALUES (?, ?, ?, ?, ?)
-        """, (
-            user_id,
-            title,
-            url,
-            kind,
-            datetime.now().isoformat()
-        ))
-        await db.commit()
+def add_user(user_id, name):
+    _run("INSERT OR IGNORE INTO users (id, name) VALUES (?, ?)", (user_id, name))
 
 
-async def get_history(user_id, limit=20):
-    async with aiosqlite.connect(DB_NAME) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute("""
-            SELECT title, url, media_type, created_at
-            FROM history
-            WHERE user_id = ?
-            ORDER BY id DESC
-            LIMIT ?
-        """, (user_id, limit))
-        rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+def get_user_ids():
+    return [row[0] for row in _run("SELECT id FROM users")]
 
 
-async def add_favorite(user_id, title, url, silent=False):
-    if not url:
-        return False
-
-    async with aiosqlite.connect(DB_NAME) as db:
-        cursor = await db.execute("""
-            INSERT OR IGNORE INTO favorites
-            (user_id, title, url, created_at)
-            VALUES (?, ?, ?, ?)
-        """, (
-            user_id,
-            title,
-            url,
-            datetime.now().isoformat()
-        ))
-        await db.commit()
-        return cursor.rowcount > 0
+def count_users():
+    return _run("SELECT COUNT(*) FROM users")[0][0]
 
 
-async def get_favorites(user_id):
-    async with aiosqlite.connect(DB_NAME) as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute("""
-            SELECT title, url, created_at
-            FROM favorites
-            WHERE user_id = ?
-            ORDER BY id DESC
-        """, (user_id,))
-        rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+def init_extra():
+    _run("CREATE TABLE IF NOT EXISTS langs (user_id INTEGER PRIMARY KEY, lang TEXT)")
+    _run("CREATE TABLE IF NOT EXISTS favorites (user_id INTEGER, track_id TEXT, title TEXT,"
+         " UNIQUE(user_id, track_id))")
+    _run("CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, user_id INTEGER, item TEXT)")
 
 
-async def remove_favorite(user_id, url):
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("""
-            DELETE FROM favorites
-            WHERE user_id = ? AND url = ?
-        """, (user_id, url))
-        await db.commit()
+def set_lang(user_id, lang):
+    _run("INSERT OR REPLACE INTO langs VALUES (?, ?)", (user_id, lang))
 
 
-async def get_stats():
-    async with aiosqlite.connect(DB_NAME) as db:
-        users = await (
-            await db.execute("SELECT COUNT(*) FROM users")
-        ).fetchone()
+def get_lang(user_id):
+    rows = _run("SELECT lang FROM langs WHERE user_id = ?", (user_id,))
+    return rows[0][0] if rows else "uz"
 
-        history = await (
-            await db.execute("SELECT COUNT(*) FROM history")
-        ).fetchone()
 
-        favorites = await (
-            await db.execute("SELECT COUNT(*) FROM favorites")
-        ).fetchone()
+def add_favorite(user_id, track_id, title):
+    _run("INSERT OR IGNORE INTO favorites VALUES (?, ?, ?)", (user_id, track_id, title))
 
-        return users[0], history[0], favorites[0]
+
+def get_favorites(user_id):
+    rows = _run("SELECT track_id, title FROM favorites WHERE user_id = ? "
+                "ORDER BY rowid DESC LIMIT 10", (user_id,))
+    return [{"id": r[0], "title": r[1]} for r in rows]
+
+
+def add_history(user_id, item):
+    _run("INSERT INTO history (user_id, item) VALUES (?, ?)", (user_id, item))
+
+
+def get_history(user_id):
+    return [r[0] for r in _run(
+        "SELECT item FROM history WHERE user_id = ? ORDER BY id DESC LIMIT 10", (user_id,))]
+    
