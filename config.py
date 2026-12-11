@@ -1,46 +1,62 @@
+
 import os
 from pathlib import Path
-from dotenv import load_dotenv
 
-load_dotenv(override=False)
 
-# Telegram sozlamalari
-BOT_TOKEN = (
-    os.getenv("BOT_TOKEN")
-    or os.getenv("TELEGRAM_BOT_TOKEN")
-    or os.getenv("TELEGRAM_TOKEN")
-    or os.getenv("TOKEN")
-    or ""
-)
+# Loyiha papkasi
+BASE_DIR = Path(__file__).resolve().parent
 
-BOT_USERNAME = os.getenv("BOT_USERNAME", "OromginaBot")
 
-# Admin sozlamalari
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+# .env faylini standart kutubxona yordamida o‘qish
+ENV_FILE = BASE_DIR / ".env"
 
-ADMIN_IDS = {
-    int(x.strip())
-    for x in os.getenv("ADMIN_IDS", "").split(",")
-    if x.strip().isdigit()
-}
+if ENV_FILE.exists():
+    for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
 
-if ADMIN_ID:
-    ADMIN_IDS.add(ADMIN_ID)
+        if not line or line.startswith("#") or "=" not in line:
+            continue
 
-# Kanalga majburiy obuna
-CHANNEL = os.getenv("CHANNEL", "")
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+# Bot tokeni
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+
+# Bot username
+BOT_USERNAME = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
+
+# Majburiy obuna kanali
+CHANNEL = os.getenv("CHANNEL", "").strip() or None
+
+# Admin ID raqamlari
+_admin_raw = os.getenv("ADMIN_IDS", "").strip()
+
+ADMIN_IDS = set()
+
+for item in _admin_raw.split(","):
+    item = item.strip()
+    if item.isdigit():
+        ADMIN_IDS.add(int(item))
+
 
 # Yuklangan fayllar papkasi
-DOWNLOAD_DIR = os.getenv("DOWNLOAD_DIR", "downloads")
-Path(DOWNLOAD_DIR).mkdir(parents=True, exist_ok=True)
+DOWNLOAD_DIR = os.getenv(
+    "DOWNLOAD_DIR",
+    str(BASE_DIR / "downloads")
+).strip()
 
-# Musiqani aniqlash API kaliti
-AUDD_API_KEY = os.getenv("AUDD_API_KEY", "")
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
-# Yuklash chegaralari
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "49"))
 
+# Token tekshiruvi
 if not BOT_TOKEN:
     raise ValueError(
-        "BOT_TOKEN topilmadi! FadeHost Environment Variables ni tekshiring."
+        "BOT_TOKEN topilmadi. .env fayliga BOT_TOKEN kiriting."
 )
+    
