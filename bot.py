@@ -1,110 +1,207 @@
+import os
+import re
+import uuid
+import shutil
 import asyncio
-import io
-import logging
-import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
 
-import qrcode
+import yt_dlp
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import CommandStart
-from aiogram.types import BufferedInputFile, CallbackQuery, FSInputFile, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import FSInputFile
 
-import admin
-import music
-from config import BOT_TOKEN
-from database import (add_history, add_user, get_favorites, get_history, get_lang,
-                      init_db, init_extra, set_lang)
-from downloader import download, is_supported
-from keyboards import lang_keyboard, main_menu, tracks_keyboard
-from texts import ACTIONS, T
 
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN environment variable mavjud emas.")
+
+COOKIES_FILE = os.getenv("YT_DLP_COOKIES")
+
+bot = Bot(BOT_TOKEN)
+dp = Dispatcher()
 router = Router()
-modes = {}  # user_id -> tanlangan bo'lim
+pending_urls: dict[str, str] = {}
+
+URL_RE = re.compile(r"https?://[^\s]+")
+MAX_TELEGRAM_SIZE = 50 * 1024 * 1024
+
+
+def is_supported_url(url: str) -> bool:
+    host = urlparse(url).netloc.lower()
+    return any(
+        name in host
+        for name in ("youtube.com", "youtu.be", "instagram.com")
+    )
+
+
+def download_menu(token: str) -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(
+        InlineKeyboardButton(
+            text="1080p",
+            callback_data=f"dl:{token}:1080",
+        ),
+        InlineKeyboardButton(
+            text="720p",
+            callback_data=f"dl:{token}:720",
+        ),
+    )
+    builder.row(
+        InlineKeyboardButton(
+            text="MP3",
+            callback_data=f"dl:{token}:audio",
+        )
+    )
+    return builder.as_markup()
+
+
+def download_media(url: str, quality: str, work_dir: Path) -> tuple[Path, str]:
+    ydl_options = {
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "outtmpl": str(work_dir / "%(title)s [%(id)s].%(ext)s"),
+        "restrictfilenames": False,
+    }
+
+    if COOKIES_FILE and Path(COOKIES_FILE).is_file():
+        ydl_options["cookiefile"] = COOKIES_FILE
+
+    if quality == "audio":
+        ydl_options.update({
+            "format": "bestaudio/best",
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+        })
+    else:
+        height = int(quality)
+        ydl_options.update({
+            "format": (
+                f"bv*[height<={height}][ext=mp4]+ba[ext=m4a]/"
+                f"b[height<=1080][ext=mp4]/b"
+            ),
+            "merge_output_format": "mp4",
+        })
+
+    with yt_dlp.YoutubeDL(ydl_options) as ydl:
+        info = ydl.extract_info(url, download=True)
+        title = info.get("title", "Video")
+
+    files = [
+        path for path in work_dir.iterdir()
+        if path.is_file()
+    ]
+
+    if not files:
+        raise RuntimeError("Yuklab olingan fayl topilmadi.")
+
+    media_file = max(files, key=lambda path: path.stat().st_size)
+    return media_file, title
 
 
 @router.message(CommandStart())
 async def start(message: Message):
-    uid = message.from_user.id
-    add_user(uid, message.from_user.full_name)
-    modes.pop(uid, None)
-    lang = get_lang(uid)
-    await message.answer(T[lang]["start"], reply_markup=main_menu(lang))
+    await message.answer(
+        "Instagram yoki YouTube havolasini yuboring.\n\n"
+        "Keyin 1080p, 720p yoki MP3 formatini tanlaysiz."
+    )
 
 
-@router.message(F.text.in_(ACTIONS))
-async def menu(message: Message):
-    uid = message.from_user.id
-    t = T[get_lang(uid)]
-    action = ACTIONS[message.text]
-    modes.pop(uid, None)
-    if action == "fav":
-        favs = get_favorites(uid)
-        await message.answer(t["choose"] if favs else t["empty"],
-                             reply_markup=tracks_keyboard(favs) if favs else None)
-    elif action == "history":
-        await message.answer("\n".join(get_history(uid))[:4000] or t["empty"])
-    elif action == "lang":
-        await message.answer("🌐", reply_markup=lang_keyboard)
-    else:
-        modes[uid] = action
-        await message.answer(t[action])
-
-
-@router.callback_query(F.data.in_({"l:uz", "l:ru", "l:en"}))
-async def change_lang(call: CallbackQuery):
-    lang = call.data[2:]
-    set_lang(call.from_user.id, lang)
-    await call.answer()
-    await call.message.answer(T[lang]["start"], reply_markup=main_menu(lang))
-
-
-@router.message(F.text & ~F.text.startswith("/"))
-async def text(message: Message):
-    uid = message.from_user.id
-    add_user(uid, message.from_user.full_name)
-    t = T[get_lang(uid)]
-    mode = modes.get(uid)
-    value = message.text.strip()
-
-    if mode == "qr":
-        buf = io.BytesIO()
-        try:
-            qrcode.make(value).save(buf, format="PNG")
-        except Exception:
-            await message.answer(t["error"])
-            return
-        await message.answer_photo(BufferedInputFile(buf.getvalue(), "qr.png"))
+@router.message(F.text)
+async def receive_url(message: Message):
+    match = URL_RE.search(message.text or "")
+    if not match:
+        await message.answer("Iltimos, to‘liq YouTube yoki Instagram havolasini yuboring.")
         return
 
-    if not value.startswith(("http://", "https://")):
-        await music.search_music(message, value)
-        return
-    if not is_supported(value):
-        await message.answer(t["bad"])
+    url = match.group(0)
+    if not is_supported_url(url):
+        await message.answer("Faqat YouTube va Instagram havolalari qabul qilinadi.")
         return
 
-    audio = mode == "music"
-    wait = await message.answer(t["wait"])
+    token = uuid.uuid4().hex[:8]
+    pending_urls[token] = url
+
+    await message.answer(
+        "Sifat yoki formatni tanlang:",
+        reply_markup=download_menu(token),
+    )
+
+
+@router.callback_query(F.data.startswith("dl:"))
+async def process_download(callback: CallbackQuery):
+    parts = (callback.data or "").split(":")
+    if len(parts) != 3:
+        await callback.answer("Noto‘g‘ri amal.")
+        return
+
+    _, token, quality = parts
+    url = pending_urls.pop(token, None)
+
+    if not url:
+        await callback.answer("Havola muddati tugagan. Havolani qayta yuboring.")
+        return
+
+    await callback.answer("Yuklanmoqda...")
+    status = await callback.message.answer("Videoni tayyorlamoqdaman, kuting...")
+
+    work_dir = Path("downloads") / uuid.uuid4().hex
+    work_dir.mkdir(parents=True, exist_ok=True)
+
     try:
-        with tempfile.TemporaryDirectory() as folder:
-            path, title = await download(value, folder, audio=audio)
-            if audio:
-                await message.answer_audio(FSInputFile(path), title=title)
-            else:
-                await message.answer_video(FSInputFile(path), caption=title[:1000])
-        add_history(uid, value)
-        await wait.delete()
-    except Exception:
-        logging.exception("download")
-        await wait.edit_text(t["error"])
+        media_file, title = await asyncio.to_thread(
+            download_media,
+            url,
+            quality,
+            work_dir,
+        )
+
+        size = media_file.stat().st_size
+        if size > MAX_TELEGRAM_SIZE:
+            await status.edit_text(
+                "Fayl 50 MB dan katta. Qulayroq 720p yoki MP3 tanlang."
+            )
+            return
+
+        await status.edit_text("Telegramga yuklamoqdaman...")
+
+        if quality == "audio":
+            await callback.message.answer_audio(
+                audio=FSInputFile(media_file),
+                title=title,
+            )
+        else:
+            await callback.message.answer_video(
+                video=FSInputFile(media_file),
+                caption=title,
+            )
+
+        await status.delete()
+
+    except TelegramBadRequest as exc:
+        await status.edit_text(f"Telegram yuklashi xatosi: {exc}")
+    except Exception as exc:
+        await status.edit_text(f"Yuklab bo‘lmadi: {exc}")
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+dp.include_router(router)
 
 
 async def main():
-    logging.basicConfig(level=logging.INFO)
-    init_db()
-    init_extra()
-    bot = Bot(BOT_TOKEN)
-    dp = Dispatcher()
-    dp.include_routers(admin.router, music.router, router)
     await dp.start_polling(bot)
 
 
